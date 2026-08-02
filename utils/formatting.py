@@ -108,12 +108,12 @@ def format_status(connection, settings: dict, stats: dict) -> str:
     context = "✅ Задан" if settings.get("business_context") else "❌ Не задан"
 
     lines = [
-        "🤖 <b>Business Bot Status</b>",
+        "🤖 <b>Статус ассистента</b>",
         "─────────────────────",
         f"Подключение: {conn_status}" + (f" — {can_reply}" if can_reply else ""),
         f"Авто-ответ: {ar_status}",
         f"Рабочие часы: {hours}",
-        f"Контекст бизнеса: {context}",
+        f"Личный контекст: {context}",
         "─────────────────────",
         "📊 <b>Сегодня:</b>",
         f"  • Получено сообщений: {stats.get('received', 0)}",
