@@ -4,19 +4,6 @@ from typing import Optional
 from database.db import get_db
 
 
-def add_template(owner_id: int, name: str, text: str) -> bool:
-    try:
-        db = get_db()
-        db.execute(
-            "INSERT INTO templates (owner_id, name, text) VALUES (?, ?, ?)",
-            (owner_id, name, text),
-        )
-        db.commit()
-        return True
-    except sqlite3.IntegrityError:
-        return False
-
-
 def upsert_template(owner_id: int, name: str, text: str) -> None:
     db = get_db()
     db.execute(
