@@ -13,6 +13,11 @@ def get_db() -> sqlite3.Connection:
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
         _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
         _conn.row_factory = sqlite3.Row
+        # Bot handlers run in multiple threads (see telebot threaded=True) and share
+        # this one connection — WAL + a busy timeout avoid "database is locked"
+        # errors on concurrent writes instead of failing immediately.
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA busy_timeout=5000")
     return _conn
 
 
@@ -23,7 +28,6 @@ def init_db() -> None:
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
             connection_id   TEXT    UNIQUE NOT NULL,
             owner_id        INTEGER NOT NULL,
-            owner_chat_id   INTEGER,
             can_reply       BOOLEAN DEFAULT 1,
             is_active       BOOLEAN DEFAULT 1,
             created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -38,6 +42,8 @@ def init_db() -> None:
             user_name       TEXT,
             username        TEXT,
             last_message_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            -- counts only customer-sent messages (incremented in upsert_conversation),
+            -- not owner/assistant replies — used as the style-analysis trigger threshold
             message_count   INTEGER DEFAULT 0,
             is_pending      BOOLEAN DEFAULT 0,
             UNIQUE(connection_id, chat_id)

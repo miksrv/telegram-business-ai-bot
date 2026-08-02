@@ -46,7 +46,6 @@ def set_setting(owner_id: int, key: str, value) -> None:
 def upsert_connection(
     connection_id: str,
     owner_id: int,
-    owner_chat_id: int,
     can_reply: bool,
     is_active: bool,
 ) -> None:
@@ -54,15 +53,14 @@ def upsert_connection(
     db.execute(
         """
         INSERT INTO business_connections
-            (connection_id, owner_id, owner_chat_id, can_reply, is_active, updated_at)
-        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            (connection_id, owner_id, can_reply, is_active, updated_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(connection_id) DO UPDATE SET
             can_reply     = excluded.can_reply,
             is_active     = excluded.is_active,
-            owner_chat_id = excluded.owner_chat_id,
             updated_at    = CURRENT_TIMESTAMP
         """,
-        (connection_id, owner_id, owner_chat_id, can_reply, is_active),
+        (connection_id, owner_id, can_reply, is_active),
     )
     db.commit()
 

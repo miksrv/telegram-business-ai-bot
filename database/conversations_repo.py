@@ -2,6 +2,7 @@ import sqlite3
 from datetime import datetime
 from typing import Optional
 
+from config.settings import MAX_HISTORY_MESSAGES
 from database.db import get_db
 
 
@@ -61,7 +62,7 @@ def save_message(connection_id: str, chat_id: int, role: str, text: str) -> None
 
 
 def get_conversation_history(
-    connection_id: str, chat_id: int, limit: int = 15
+    connection_id: str, chat_id: int, limit: int = MAX_HISTORY_MESSAGES
 ) -> list[sqlite3.Row]:
     rows = get_db().execute(
         """

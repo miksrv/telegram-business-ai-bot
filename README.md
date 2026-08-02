@@ -1,6 +1,6 @@
 # Telegram Business AI Bot
 
-An AI-powered assistant for [Telegram Business](https://telegram.org/blog/telegram-business) accounts. The bot receives messages sent to your Telegram account and can automatically reply on your behalf using Groq AI — while keeping you notified of every conversation.
+An AI-powered assistant for [Telegram Business](https://telegram.org/blog/telegram-business) accounts. The bot receives messages sent to your Telegram account and can automatically reply on your behalf using a pluggable LLM engine (OpenAI or Groq) — while keeping you notified of every conversation.
 
 ## Table of Contents
 
@@ -8,6 +8,7 @@ An AI-powered assistant for [Telegram Business](https://telegram.org/blog/telegr
 - [Features](#features)
 - [Prerequisites](#prerequisites)
 - [Configuration](#configuration)
+  - [LLM Engine](#llm-engine)
 - [Running the Bot](#running-the-bot)
   - [Docker (local development)](#docker-local-development)
   - [Raspberry Pi (systemd service)](#raspberry-pi-systemd-service)
@@ -16,6 +17,7 @@ An AI-powered assistant for [Telegram Business](https://telegram.org/blog/telegr
 - [Auto-Reply Logic](#auto-reply-logic)
 - [Quick Reply Templates](#quick-reply-templates)
 - [Project Structure](#project-structure)
+- [Development & Testing](#development--testing)
 
 ---
 
@@ -31,7 +33,8 @@ Telegram Business allows a bot to be connected to a personal Telegram account. O
 
 ## Features
 
-- **AI auto-reply** — Groq AI generates responses on your behalf using your configured business context and per-contact conversation history
+- **AI auto-reply** — the active LLM engine (OpenAI or Groq) generates responses on your behalf using your configured business context and per-contact conversation history
+- **Automatic quota fallback** — if you configure both an OpenAI and a Groq key, the bot switches to the standby provider automatically when the active one runs out of balance/quota, instead of going silent
 - **Grounded answers** — the AI only answers from your business context; for anything it doesn't know it defers ("I'll get back to you shortly") instead of inventing facts
 - **Per-contact style learning** — the bot analyzes how you write to each contact and mirrors that tone (language, formality, length, emoji) in auto-replies
 - **Business hours** — auto-reply activates automatically outside your working hours; during hours it only notifies you
@@ -46,7 +49,7 @@ Telegram Business allows a bot to be connected to a personal Telegram account. O
 ## Prerequisites
 
 - A Telegram bot token from [@BotFather](https://t.me/BotFather) with **Business Mode enabled** (BotFather → your bot → Bot Settings → Business Mode → Turn on)
-- A [Groq API key](https://console.groq.com)
+- An API key for at least one supported LLM engine: an [OpenAI API key](https://platform.openai.com/api-keys) or a [Groq API key](https://console.groq.com) (free tier available) — pick one via `LLM_ENGINE`
 - Your Telegram user ID (get it from [@userinfobot](https://t.me/userinfobot))
 - A Telegram Premium account (required for Telegram Business features)
 - Docker + Docker Compose **or** Python 3.11+ for direct execution
@@ -64,6 +67,8 @@ cp .env.example .env
 ```env
 BOT_TOKEN=your_bot_token_here
 OWNER_ID=your_telegram_user_id_here
+LLM_ENGINE=openai
+OPENAI_API_KEY=your_openai_api_key_here
 GROQ_API_KEY=your_groq_api_key_here
 LOG_LEVEL=INFO
 ```
@@ -72,8 +77,22 @@ LOG_LEVEL=INFO
 |---|---|
 | `BOT_TOKEN` | Telegram bot token from @BotFather |
 | `OWNER_ID` | Your Telegram user ID — only this user can control the bot |
-| `GROQ_API_KEY` | Groq API key for AI inference |
+| `LLM_ENGINE` | Active LLM engine: `openai` or `groq` (default: `openai`) |
+| `OPENAI_API_KEY` | OpenAI API key — required when `LLM_ENGINE=openai` |
+| `GROQ_API_KEY` | Groq API key — required when `LLM_ENGINE=groq` |
+| `OPENAI_MODEL_TEXT` | OpenAI model for replies (default: `gpt-4o-mini`) |
+| `OPENAI_MODEL_FAST` | OpenAI model for classification/style analysis (default: `gpt-4o-mini`) |
+| `GROQ_MODEL_TEXT` | Groq model for replies (default: `llama-3.3-70b-versatile`) |
+| `GROQ_MODEL_FAST` | Groq model for classification/style analysis (default: `llama-3.1-8b-instant`) |
 | `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` (default: `INFO`) |
+
+### LLM Engine
+
+The bot talks to exactly one LLM provider at a time through a pluggable engine (`core/llm/`); `LLM_ENGINE` picks which one. Only the API key for the active engine needs to be filled in.
+
+**Automatic quota fallback:** if you fill in *both* `OPENAI_API_KEY` and `GROQ_API_KEY`, the inactive one is kept on standby automatically — no extra config needed. If the active engine's account runs out of balance/quota (HTTP 402, or a 429 carrying a billing-specific error code such as `insufficient_quota`), the bot detects it and permanently switches to the other engine for the rest of that run, so it keeps responding instead of failing. An ordinary rate-limit 429 is retried with backoff instead of triggering a switch, and auth errors (e.g. a bad key) are never treated as quota exhaustion. It does not switch back on its own — restart the bot to re-evaluate `LLM_ENGINE` from scratch.
+
+To add a further provider (e.g. Anthropic), add one file under `core/llm/` implementing the `LLMProvider` interface (`core/llm/base.py`) and register it in `core/llm/engine.py`'s provider registry — no changes needed anywhere else, including `core/brain.py`.
 
 ---
 
@@ -196,15 +215,15 @@ Auto-reply fires when the incoming message has text, the connection allows repli
 When auto-reply fires:
 1. The contact's writing style is resolved (and re-analyzed if enough new messages have accumulated)
 2. The last 15 messages from the conversation are loaded as context
-3. Groq (`llama-3.3-70b-versatile`) generates a reply using your business context and the learned style, following a strict grounding rule (defer instead of guessing unknown facts)
+3. The active LLM engine (OpenAI or Groq, see [LLM Engine](#llm-engine)) generates a reply using your business context and the learned style, following a strict grounding rule (defer instead of guessing unknown facts)
 4. The reply is sent to the customer via the Telegram Business API
 5. The chat is marked as not pending
 
-If the AI call fails, no reply is sent and the owner notification shows an **"AI unavailable — reply manually"** status.
+If the AI call fails (including when both the active and fallback engines are exhausted), no reply is sent and the owner notification shows an **"AI unavailable — reply manually"** status.
 
 When auto-reply does **not** fire (within business hours with `autoreply off`), you receive a notification with an **"Auto-reply now"** button to trigger it manually.
 
-Message classification (powered by `llama-3.1-8b-instant`) determines the emoji and label shown in the notification:
+Message classification (powered by the engine's fast/cheap model) determines the emoji and label shown in the notification:
 
 | Classification | Emoji | Trigger |
 |---|---|---|
@@ -239,7 +258,12 @@ When a customer message arrives, tap **📝 Template** in the notification → s
 ├── main.py                      # Entry point, polling loop
 ├── config/settings.py           # Environment variables and constants
 ├── core/
-│   ├── brain.py                 # Groq API calls (generate_reply, analyze_style, classify_message)
+│   ├── brain.py                 # generate_reply, analyze_style, classify_message — delegates model calls to core/llm
+│   ├── llm/                     # Pluggable LLM engine
+│   │   ├── engine.py            # LLMEngine: picks the active provider from LLM_ENGINE, quota fallback
+│   │   ├── base.py              # LLMProvider interface + shared HTTP session/retry helper
+│   │   ├── groq_provider.py     # GroqProvider(LLMProvider)
+│   │   └── openai_provider.py   # OpenAIProvider(LLMProvider)
 │   └── prompts.py               # AI system prompts
 ├── handlers/
 │   ├── business_handler.py      # business_connection + business_message updates
@@ -260,3 +284,16 @@ When a customer message arrives, tap **📝 Template** in the notification → s
 ├── docker-compose.yml
 └── telegram-business-bot.service  # systemd unit for Raspberry Pi
 ```
+
+---
+
+## Development & Testing
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest tests/ -v
+```
+
+`conftest.py` sets fake required env vars (`BOT_TOKEN`, `OWNER_ID`, `OPENAI_API_KEY`, `GROQ_API_KEY`) before any project module is imported, since `config/settings.py` validates them at import time. `tests/conftest.py` gives every test its own throwaway SQLite file (via a temp path + `tmp_path`) instead of touching `data/business_bot.db`, so running the suite locally never risks the real owner's conversation history.
+
+A GitHub Actions workflow (`.github/workflows/tests.yml`) runs the suite on every push to `main` and on pull requests targeting it.

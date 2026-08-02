@@ -65,7 +65,7 @@ def register_callback_handlers(bot: telebot.TeleBot) -> None:
             return
 
         connection = get_connection(conn_id)
-        if not connection or not connection["can_reply"]:
+        if not connection or not connection["is_active"] or not connection["can_reply"]:
             bot.answer_callback_query(call.id, "Нет активного подключения или нет прав отвечать")
             return
 
@@ -91,7 +91,7 @@ def register_callback_handlers(bot: telebot.TeleBot) -> None:
         chat_id = int(chat_id_str)
 
         connection = get_connection(conn_id)
-        if not connection or not connection["can_reply"]:
+        if not connection or not connection["is_active"] or not connection["can_reply"]:
             bot.answer_callback_query(call.id, "Нет активного подключения или нет прав отвечать")
             return
 
@@ -100,7 +100,7 @@ def register_callback_handlers(bot: telebot.TeleBot) -> None:
             (r["text"] for r in reversed(history) if r["role"] == "user"), None
         )
         if not last_user_msg:
-            bot.answer_callback_query(call.id, "Нет сообщений клиента для ответа")
+            bot.answer_callback_query(call.id, "Нет сообщений для ответа")
             return
 
         bot.answer_callback_query(call.id, "Генерирую ответ...")

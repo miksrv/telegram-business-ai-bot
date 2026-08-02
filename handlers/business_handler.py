@@ -74,7 +74,6 @@ def register_business_handlers(bot: telebot.TeleBot) -> None:
         upsert_connection(
             connection_id=bc.id,
             owner_id=bc.user.id,
-            owner_chat_id=bc.user_chat_id,
             can_reply=bc.can_reply,
             is_active=bc.is_enabled,
         )
@@ -82,7 +81,7 @@ def register_business_handlers(bot: telebot.TeleBot) -> None:
         if bc.is_enabled:
             bot.send_message(
                 OWNER_ID,
-                f"✅ <b>Бот подключён к бизнес-аккаунту</b>\n"
+                f"✅ <b>Ассистент подключён к твоему аккаунту</b>\n"
                 f"ID подключения: <code>{bc.id}</code>\n"
                 f"Может отвечать: {'да' if bc.can_reply else 'нет'}\n\n"
                 f"Используй /help для просмотра доступных команд.",
@@ -92,7 +91,7 @@ def register_business_handlers(bot: telebot.TeleBot) -> None:
         else:
             bot.send_message(
                 OWNER_ID,
-                f"❌ <b>Бизнес-подключение отключено</b>\n"
+                f"❌ <b>Подключение ассистента отключено</b>\n"
                 f"ID: <code>{bc.id}</code>",
                 parse_mode="HTML",
             )
