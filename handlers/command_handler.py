@@ -5,21 +5,21 @@ import logging
 import telebot
 from telebot.types import Message
 
-from config.settings import OWNER_ID
+from config.settings import MAX_CONTEXT_CHARS, OWNER_ID
 from database.conversations_repo import get_all_pending, get_today_stats
 from database.settings_repo import get_active_connections, get_settings, set_setting
 from database.templates_repo import delete_template, list_templates, upsert_template
 from utils.formatting import format_status
 
 _HELP_TEXT = (
-    "🤖 <b>Business AI Bot</b>\n\n"
+    "🤖 <b>Твой AI-ассистент</b>\n\n"
     "<b>Управление ботом:</b>\n"
     "  /status — статус и статистика за сегодня\n"
     "  /autoreply on|off — включить / выключить авто-ответ\n"
     "  /hours 09:00-18:00 — рабочие часы (авто-ответ вне них)\n"
     "  /hours off — убрать ограничение рабочих часов\n"
     "  /timezone +3 — часовой пояс (UTC±N)\n"
-    "  /context — показать текущий контекст бизнеса\n"
+    "  /context — показать текущий личный контекст\n"
     "  /context &lt;текст&gt; — задать контекст для AI\n"
     "  /pending — чаты, ожидающие твоего ответа\n\n"
     "<b>Шаблоны быстрых ответов:</b>\n"
@@ -140,26 +140,28 @@ def register_command_handlers(bot: telebot.TeleBot) -> None:
             if ctx:
                 bot.send_message(
                     message.chat.id,
-                    f"<b>Контекст бизнеса:</b>\n\n{html.escape(ctx)}",
+                    f"<b>Личный контекст:</b>\n\n{html.escape(ctx)}",
                     parse_mode="HTML",
                 )
             else:
                 bot.send_message(
                     message.chat.id,
                     "Контекст не задан.\n\nИспользуй /context &lt;текст&gt; для установки.\n\n"
-                    "<i>Пример: /context Я владею фотостудией в Москве. "
-                    "Специализируюсь на портретах и событиях. "
-                    "Цены: портреты от 5000 руб, события от 15000 руб.</i>",
+                    "<i>Пример: /context Меня зовут Михаил. Отвечаю кратко и по делу, "
+                    "неформальный тон. Если не знаю ответ — говорю, что уточню и отвечу позже.</i>",
                     parse_mode="HTML",
                 )
             return
 
-        if len(arg) > 3000:
-            bot.send_message(message.chat.id, "Слишком длинный текст (максимум 3000 символов).")
+        if len(arg) > MAX_CONTEXT_CHARS:
+            bot.send_message(
+                message.chat.id,
+                f"Слишком длинный текст (максимум {MAX_CONTEXT_CHARS} символов).",
+            )
             return
 
         set_setting(OWNER_ID, "business_context", arg)
-        bot.send_message(message.chat.id, "✅ Контекст бизнеса сохранён.")
+        bot.send_message(message.chat.id, "✅ Личный контекст сохранён.")
 
     @bot.message_handler(commands=["pending"])
     @_owner_only
