@@ -16,22 +16,32 @@ sudo systemctl start telegram-business-bot
 sudo journalctl -u telegram-business-bot -f
 ```
 
-Copy `.env.example` to `.env` and fill in `BOT_TOKEN`, `GROQ_API_KEY`, `OWNER_ID` before running.
+Copy `.env.example` to `.env` and fill in `BOT_TOKEN`, `OWNER_ID`, and the API key for your chosen `LLM_ENGINE` (`OPENAI_API_KEY` by default, or `GROQ_API_KEY` if `LLM_ENGINE=groq`) before running.
 Optional: `LOG_LEVEL` (default `INFO`).
+
+## Testing
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest tests/ -v
+```
+
+Root `conftest.py` sets fake required env vars before any project module is imported (`config/settings.py` validates them at import time). `tests/conftest.py` gives every test an isolated temp-file SQLite DB via an autouse fixture, so the suite never touches the real `data/business_bot.db`. `tests/_helpers.py` has `FakeBot`/`FailingBot` doubles that capture telebot-style handler registrations and outgoing calls, used to test `handlers/*` without a real Telegram connection. `config/settings.py`'s import-time validation (`tests/test_settings_validation.py`) is tested via subprocess, since the module is already imported once for the whole test session. CI (`.github/workflows/tests.yml`) runs the suite on push to `main` and on PRs targeting it.
 
 ## Architecture
 
-This is a **Telegram Business Bot** — it receives `business_message` updates (messages sent to the owner's Telegram account) and can auto-reply on the owner's behalf using Groq AI. Unlike a regular bot, replies go out via `bot.send_message(..., business_connection_id=conn_id)`, not to the bot's own chat.
+This is a **Telegram Business Bot** — it receives `business_message` updates (messages sent to the owner's Telegram account) and can auto-reply on the owner's behalf using a pluggable LLM engine (OpenAI or Groq). Unlike a regular bot, replies go out via `bot.send_message(..., business_connection_id=conn_id)`, not to the bot's own chat.
 
 It uses **pyTelegramBotAPI (`telebot`)** in long-polling mode (no webhooks). `main.py` runs `bot.infinity_polling()` inside a crash-restart loop with `allowed_updates` scoped to message/callback/business updates, plus SIGINT/SIGTERM handlers that close the DB cleanly.
 
 ### Module layout
 
 - `main.py` — entrypoint: logging setup, signal handlers, `init_db()`, `init_bot()`, polling loop
-- `config/settings.py` — env loading via `require_env()`, model IDs, and limit constants
+- `config/settings.py` — env loading via `require_env()`, `LLM_ENGINE`/API key validation, model IDs, and limit constants
 - `services/telegram_service.py` — `init_bot()` constructs the `TeleBot` and registers all three handler groups
 - `handlers/` — `business_handler.py` (incoming business updates), `command_handler.py` (owner slash commands), `callback_handler.py` (inline-button callbacks)
-- `core/brain.py` — Groq API calls; `core/prompts.py` — all prompt templates
+- `core/brain.py` — builds prompts/messages arrays, delegates the actual model call to `core/llm`; `core/prompts.py` — all prompt templates
+- `core/llm/` — pluggable LLM engine: `engine.py` (`LLMEngine`, picks the active provider from `LLM_ENGINE`, quota fallback), `base.py` (`LLMProvider` interface + shared HTTP session/retry helper), `groq_provider.py`, `openai_provider.py`
 - `database/` — `db.py` (connection + schema) and one repo module per concern
 - `utils/` — `hours.py` (business-hours check), `formatting.py` (notification/status text + keyboards)
 
@@ -62,22 +72,28 @@ The bot adapts its tone per contact. `business_handler._get_or_refresh_style()` 
 ### Database (SQLite)
 
 Six tables in `data/business_bot.db`, all managed through repo modules (never write raw SQL in handlers):
-- `business_connections` — Telegram Business connection IDs with `can_reply` and `is_active` flags + `owner_chat_id` (`settings_repo.py`)
-- `conversations` — one row per customer chat, tracks `is_pending`, `message_count`, user name/username (`conversations_repo.py`)
+- `business_connections` — Telegram Business connection IDs with `can_reply` and `is_active` flags (`settings_repo.py`)
+- `conversations` — one row per customer chat, tracks `is_pending`, `message_count` (customer messages only, not owner/assistant), user name/username (`conversations_repo.py`)
 - `messages` — full message log; roles are `user` (customer), `assistant` (bot auto-reply / template), `owner` (owner's own reply) (`conversations_repo.py`)
 - `contact_styles` — per-chat learned writing-style summary + `msg_count` at last analysis (`style_repo.py`)
 - `templates` — owner's saved quick-reply texts (`templates_repo.py`)
 - `owner_settings` — `auto_reply` flag, business hours (`hours_start`/`hours_end` as `"HH:MM"`), `tz_offset_minutes`, and `business_context` text (`settings_repo.py`)
 
-`database/settings_repo.py::set_setting()` uses an f-string for the column name but only after validating against the `_ALLOWED_SETTINGS` whitelist — this is intentional and safe. `db.py` keeps a single module-level connection (`check_same_thread=False`) shared across telebot's worker threads.
+`database/settings_repo.py::set_setting()` uses an f-string for the column name but only after validating against the `_ALLOWED_SETTINGS` whitelist — this is intentional and safe. `db.py` keeps a single module-level connection (`check_same_thread=False`) shared across telebot's worker threads, opened with `PRAGMA journal_mode=WAL` and `busy_timeout=5000` so concurrent handler threads don't hit "database is locked".
 
-### Groq AI (`core/brain.py`)
+### LLM engine (`core/llm/`)
 
-All calls go through `_call_groq()`, which posts to the Groq OpenAI-compatible endpoint using a shared `requests.Session` with a urllib3 `Retry` adapter (network retries) plus explicit handling/logging of HTTP 429/402/401/403. On any failure it returns `None` so the caller can fall back gracefully (no reply sent, owner notified). Model IDs and limits live in `config/settings.py`.
+`core/brain.py` never talks to a cloud API directly — every model call goes through `core/llm.llm_engine.complete(messages, *, kind, temperature, max_tokens)`, where `kind` is `"text"` (main reply generation) or `"fast"` (classification/style analysis), not a literal model name. `LLMEngine.__init__` (`core/llm/engine.py`) picks a provider class from a registry dict keyed by `settings.LLM_ENGINE` (`"openai"`, the default, or `"groq"`) and instantiates it once at import time (module-level `llm_engine` singleton). Each provider (`GroqProvider`, `OpenAIProvider`) owns its own HTTP session, base URL, auth header, and resolves its own text/fast model name for `kind` — `brain.py` is fully decoupled from provider-specific model names. Both providers share the same `build_session`/`post_with_retry` helper in `core/llm/base.py`. **To add a new provider:** add one file implementing `LLMProvider.complete()` and one line in `core/llm/engine.py`'s `_PROVIDERS` dict — nothing in `brain.py` changes.
 
-- `generate_reply()` — uses `MODEL_TEXT` (`llama-3.3-70b-versatile`); builds a messages array from the last `MAX_HISTORY_MESSAGES` (15) history rows, mapping DB roles `owner`/`assistant` → Groq `assistant`, `user` → Groq `user`. Takes optional `business_context` and `contact_style`, both injected into the system prompt. The prompt enforces a **strict grounding rule**: only answer from the provided business context, otherwise defer ("I'll get back to you shortly").
-- `analyze_style()` — uses `MODEL_FAST` (`llama-3.1-8b-instant`); returns a 2–4 sentence style guide for one contact.
-- `classify_message()` — uses `MODEL_FAST`; returns one of: `inquiry`, `order`, `complaint`, `spam`, `greeting`, `other` (validated against a whitelist, defaults to `other`).
+Only the API key for the active engine is validated at startup (`config/settings.py`); the inactive provider's key may be left blank in `.env`.
+
+**Retries.** `post_with_retry` retries transient connection errors (urllib3 `Retry` adapter for HTTP 500/502/503/504, plus a manual loop for `ConnectionError`/`Timeout`/`ChunkedEncodingError`) and, separately, ordinary rate-limit `429`s — up to 3 attempts with backoff, honoring `Retry-After` when sent. A `429` is only retried when `is_quota_error()` says it is **not** billing exhaustion; a genuine quota `429`/`402` propagates immediately so it reaches the fallback logic below without delay.
+
+**Automatic quota fallback.** If the *other* provider's API key is also filled in, `LLMEngine.__init__` builds it as a standby `fallback_provider` (purely derived from whether `OPENAI_API_KEY`/`GROQ_API_KEY` is non-empty — no separate config toggle). When the active provider's HTTP call fails with billing/quota exhaustion, it raises `core.llm.base.LLMQuotaExceededError` (detected via `is_quota_error()` — HTTP 402, or a 429 whose body carries an OpenAI-style `error.code`/`error.type` like `insufficient_quota`; auth errors like 401 are never treated as quota errors). `LLMEngine.complete()` catches it, logs it, **permanently** swaps `self.provider` to the standby for the rest of the process's lifetime, and retries the same call once. A bot restart re-evaluates `LLM_ENGINE` from scratch. `core/brain.py::_call_llm()` wraps `llm_engine.complete()` in a broad `try/except` and returns `None` on any failure (including quota exhaustion with no fallback configured), so callers fall back gracefully (no reply sent, owner notified with "AI unavailable").
+
+- `generate_reply()` — `kind="text"`; builds a messages array from the last `MAX_HISTORY_MESSAGES` (15) history rows, mapping DB roles `owner`/`assistant` → `assistant`, `user` → `user`. Takes optional `business_context` and `contact_style`, both injected into the system prompt. The prompt enforces a **strict grounding rule**: only answer from the provided business context, otherwise defer ("I'll get back to you shortly").
+- `analyze_style()` — `kind="fast"`; returns a 2–4 sentence style guide for one contact.
+- `classify_message()` — `kind="fast"`; returns one of: `inquiry`, `order`, `complaint`, `spam`, `greeting`, `other` (validated against a whitelist, defaults to `other`).
 
 Prompt text is centralized in `core/prompts.py` (`get_business_reply_prompt`, `get_style_analysis_prompt`, `get_classification_prompt`).
 
@@ -103,4 +119,4 @@ Callback data uses `:` as separator with a short prefix:
 - `ar_now:{chat_id}:{conn_id}` — generate and send an AI reply immediately
 - `cancel` — dismiss the inline keyboard
 
-The notification keyboard is built in `utils/formatting.py::build_notification_keyboard` (Template button only if templates exist; Auto-reply button only if not already auto-replied). All callbacks re-check `from_user.id == OWNER_ID` and the connection's `can_reply` flag.
+The notification keyboard is built in `utils/formatting.py::build_notification_keyboard` (Template button only if templates exist; Auto-reply button only if not already auto-replied). All callbacks re-check `from_user.id == OWNER_ID` and the connection's `is_active`/`can_reply` flags.
