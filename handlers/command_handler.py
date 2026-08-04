@@ -5,7 +5,7 @@ import logging
 import telebot
 from telebot.types import Message
 
-from config.settings import MAX_CONTEXT_CHARS, OWNER_ID
+from config.settings import DEFAULT_DEBOUNCE_SECONDS, MAX_CONTEXT_CHARS, OWNER_ID
 from database.conversations_repo import get_all_pending, get_today_stats
 from database.settings_repo import get_active_connections, get_settings, set_setting
 from database.templates_repo import delete_template, list_templates, upsert_template
@@ -19,6 +19,8 @@ _HELP_TEXT = (
     "  /hours 09:00-18:00 — рабочие часы (авто-ответ вне них)\n"
     "  /hours off — убрать ограничение рабочих часов\n"
     "  /timezone +3 — часовой пояс (UTC±N)\n"
+    "  /debounce 45 — пауза (сек) перед авто-ответом, группирует быстрые сообщения\n"
+    "  /debounce off — отвечать сразу, без паузы\n"
     "  /context — показать текущий личный контекст\n"
     "  /context &lt;текст&gt; — задать контекст для AI\n"
     "  /pending — чаты, ожидающие твоего ответа\n\n"
@@ -128,6 +130,45 @@ def register_command_handlers(bot: telebot.TeleBot) -> None:
         set_setting(OWNER_ID, "tz_offset_minutes", offset_min)
         sign = "+" if offset_hours >= 0 else ""
         bot.send_message(message.chat.id, f"✅ Часовой пояс: UTC{sign}{offset_hours:.4g}")
+
+    @bot.message_handler(commands=["debounce"])
+    @_owner_only
+    def cmd_debounce(message: Message) -> None:
+        parts = message.text.split()
+        if len(parts) < 2:
+            current = get_settings(OWNER_ID).get("debounce_seconds", DEFAULT_DEBOUNCE_SECONDS)
+            bot.send_message(
+                message.chat.id,
+                f"Использование: /debounce 45 или /debounce off\n"
+                f"Сейчас: {current if current else 'выключена'} сек.",
+            )
+            return
+
+        arg = parts[1].lower()
+        seconds = 0 if arg == "off" else None
+
+        if seconds is None:
+            try:
+                seconds = int(arg)
+                assert 0 <= seconds <= 600
+            except (ValueError, AssertionError):
+                bot.send_message(
+                    message.chat.id, "Неверный формат. Пример: /debounce 45 (0–600 секунд)"
+                )
+                return
+
+        set_setting(OWNER_ID, "debounce_seconds", seconds)
+        if seconds == 0:
+            bot.send_message(
+                message.chat.id,
+                "✅ Пауза перед авто-ответом выключена — бот отвечает сразу на каждое сообщение.",
+            )
+        else:
+            bot.send_message(
+                message.chat.id,
+                f"✅ Бот будет ждать {seconds} сек. после последнего сообщения контакта, "
+                f"прежде чем ответить одним сообщением на всё сразу.",
+            )
 
     @bot.message_handler(commands=["context"])
     @_owner_only
