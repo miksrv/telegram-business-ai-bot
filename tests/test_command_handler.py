@@ -1,6 +1,6 @@
 import pytest
 
-from config.settings import MAX_CONTEXT_CHARS, OWNER_ID
+from config.settings import DEFAULT_DEBOUNCE_SECONDS, MAX_CONTEXT_CHARS, OWNER_ID
 from database.conversations_repo import upsert_conversation
 from database.settings_repo import get_settings, upsert_connection
 from database.templates_repo import upsert_template
@@ -150,6 +150,50 @@ def test_timezone_valid_persists_minutes(bot):
 def test_timezone_fractional_persists_minutes(bot):
     _cmd(bot, "timezone", "/timezone +5.5")
     assert get_settings(OWNER_ID)["tz_offset_minutes"] == 330
+
+
+# --------------------------------------------------
+# /debounce
+# --------------------------------------------------
+
+
+def test_debounce_missing_arg_shows_current_value(bot):
+    _cmd(bot, "debounce", "/debounce")
+    assert f"Сейчас: {DEFAULT_DEBOUNCE_SECONDS} сек." in bot.sent[-1][1]
+
+
+def test_debounce_invalid_arg_rejected(bot):
+    _cmd(bot, "debounce", "/debounce soon")
+    assert "Неверный формат" in bot.sent[-1][1]
+
+
+def test_debounce_out_of_range_rejected(bot):
+    _cmd(bot, "debounce", "/debounce 9999")
+    assert "Неверный формат" in bot.sent[-1][1]
+
+
+def test_debounce_negative_rejected(bot):
+    _cmd(bot, "debounce", "/debounce -5")
+    assert "Неверный формат" in bot.sent[-1][1]
+
+
+def test_debounce_valid_value_persists(bot):
+    _cmd(bot, "debounce", "/debounce 90")
+    assert "✅" in bot.sent[-1][1]
+    assert "90 сек" in bot.sent[-1][1]
+    assert get_settings(OWNER_ID)["debounce_seconds"] == 90
+
+
+def test_debounce_off_disables_it(bot):
+    _cmd(bot, "debounce", "/debounce off")
+    assert "выключена" in bot.sent[-1][1]
+    assert get_settings(OWNER_ID)["debounce_seconds"] == 0
+
+
+def test_debounce_zero_persists_as_off(bot):
+    _cmd(bot, "debounce", "/debounce 0")
+    assert "выключена" in bot.sent[-1][1]
+    assert get_settings(OWNER_ID)["debounce_seconds"] == 0
 
 
 # --------------------------------------------------
