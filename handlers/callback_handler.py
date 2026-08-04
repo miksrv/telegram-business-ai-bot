@@ -12,6 +12,7 @@ from database.conversations_repo import (
 )
 from database.settings_repo import get_connection, get_settings
 from database.templates_repo import get_template_by_id, list_templates
+from services.debounce import cancel as _cancel_debounce
 
 
 def register_callback_handlers(bot: telebot.TeleBot) -> None:
@@ -69,6 +70,8 @@ def register_callback_handlers(bot: telebot.TeleBot) -> None:
             bot.answer_callback_query(call.id, "Нет активного подключения или нет прав отвечать")
             return
 
+        _cancel_debounce((conn_id, chat_id))
+
         try:
             bot.send_message(chat_id, template["text"], business_connection_id=conn_id)
             save_message(conn_id, chat_id, "assistant", template["text"])
@@ -103,6 +106,7 @@ def register_callback_handlers(bot: telebot.TeleBot) -> None:
             bot.answer_callback_query(call.id, "Нет сообщений для ответа")
             return
 
+        _cancel_debounce((conn_id, chat_id))
         bot.answer_callback_query(call.id, "Генерирую ответ...")
 
         settings = get_settings(OWNER_ID)

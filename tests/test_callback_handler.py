@@ -112,6 +112,19 @@ def test_tpl_send_success(bot):
     assert len(bot.edited_markup) == 1
 
 
+def test_tpl_send_cancels_pending_debounce(bot, monkeypatch):
+    tid = _template_id(name="hello", text="Hi there!")
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+
+    cancelled = []
+    monkeypatch.setattr(callback_handler, "_cancel_debounce", lambda key: cancelled.append(key))
+
+    call = FakeCallback(f"tpl_send:{tid}:{CHAT}:{CONN}", user_id=OWNER_ID)
+    bot.dispatch_callback(call)
+
+    assert (CONN, CHAT) in cancelled
+
+
 def test_tpl_send_reports_error_when_send_fails():
     tid = _template_id(name="hello", text="Hi there!")
     upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
@@ -159,6 +172,21 @@ def test_ar_now_success(bot, monkeypatch):
     history = get_conversation_history(CONN, CHAT)
     assert history[-1]["role"] == "assistant"
     assert any("Авто-ответ отправлен" in text for _, text, _ in bot.sent)
+
+
+def test_ar_now_cancels_pending_debounce(bot, monkeypatch):
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+    upsert_conversation(CONN, CHAT, 1, "Anna", None, pending=True)
+    save_message(CONN, CHAT, "user", "Do you have this in stock?")
+    monkeypatch.setattr(callback_handler, "generate_reply", lambda *a, **kw: "Yes, it's in stock!")
+
+    cancelled = []
+    monkeypatch.setattr(callback_handler, "_cancel_debounce", lambda key: cancelled.append(key))
+
+    call = FakeCallback(f"ar_now:{CHAT}:{CONN}", user_id=OWNER_ID)
+    bot.dispatch_callback(call)
+
+    assert (CONN, CHAT) in cancelled
 
 
 def test_ar_now_generation_failure(bot, monkeypatch):

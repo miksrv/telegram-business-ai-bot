@@ -48,5 +48,10 @@ MAX_INPUT_CHARS = 2000
 MAX_REPLY_TOKENS = 400
 MAX_CONTEXT_CHARS = 3000
 
+# Seconds to wait after a contact's last message before auto-replying, so a
+# burst of quick messages gets answered once instead of once per message.
+# 0 disables debouncing (reply immediately, as before). Configurable via /debounce.
+DEFAULT_DEBOUNCE_SECONDS = 45
+
 BASE_DIR = os.path.dirname(os.path.dirname(__file__))
 DB_PATH = os.path.join(BASE_DIR, "data", "business_bot.db")

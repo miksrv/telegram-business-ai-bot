@@ -1,5 +1,6 @@
 import pytest
 
+from config.settings import DEFAULT_DEBOUNCE_SECONDS
 from database.settings_repo import (
     get_active_connections,
     get_connection,
@@ -18,6 +19,7 @@ def test_get_settings_returns_defaults_when_no_row():
     assert settings["hours_end"] is None
     assert settings["tz_offset_minutes"] == 0
     assert settings["business_context"] is None
+    assert settings["debounce_seconds"] == DEFAULT_DEBOUNCE_SECONDS
     assert settings["owner_id"] == OWNER
 
 
@@ -27,6 +29,17 @@ def test_set_setting_persists_value():
 
     set_setting(OWNER, "business_context", "I run a photo studio")
     assert get_settings(OWNER)["business_context"] == "I run a photo studio"
+
+
+def test_debounce_seconds_defaults_and_persists():
+    row = get_settings(OWNER)
+    assert row["debounce_seconds"] == DEFAULT_DEBOUNCE_SECONDS
+
+    set_setting(OWNER, "debounce_seconds", 0)
+    assert get_settings(OWNER)["debounce_seconds"] == 0
+
+    set_setting(OWNER, "debounce_seconds", 90)
+    assert get_settings(OWNER)["debounce_seconds"] == 90
 
 
 def test_set_setting_updates_existing_row_without_duplicating():

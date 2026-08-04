@@ -1,8 +1,9 @@
+import html
 import logging
 
 import telebot
 
-from config.settings import OWNER_ID
+from config.settings import DEFAULT_DEBOUNCE_SECONDS, OWNER_ID
 from core.brain import analyze_style, classify_message, generate_reply
 from database.conversations_repo import (
     get_conversation_history,
@@ -14,6 +15,7 @@ from database.conversations_repo import (
 from database.settings_repo import get_connection, get_settings, upsert_connection
 from database.style_repo import get_contact_style, save_contact_style
 from database.templates_repo import list_templates
+from services.debounce import cancel as _cancel_debounce, schedule as _schedule_debounce
 from utils.formatting import (
     build_notification_keyboard,
     format_notification,
@@ -61,6 +63,56 @@ def _get_or_refresh_style(conn_id: str, chat_id: int) -> str | None:
         return new_style
 
     return style_row["style_summary"] if style_row else None
+
+
+def _send_debounced_reply(bot: telebot.TeleBot, conn_id: str, chat_id: int, owner_id: int) -> None:
+    """
+    Fires once a contact has gone quiet for the configured debounce window —
+    generates a single reply covering every message they sent during that
+    window (each already saved to `messages` as it arrived) instead of one
+    reply per message.
+    """
+    connection = get_connection(conn_id)
+    if not connection or not connection["is_active"] or not connection["can_reply"]:
+        return
+
+    history = get_conversation_history(conn_id, chat_id)
+    if not history or history[-1]["role"] != "user":
+        return  # owner (or a manual/template reply) already answered in the meantime
+
+    settings = get_settings(owner_id)
+    contact_style = _get_or_refresh_style(conn_id, chat_id)
+
+    try:
+        reply = generate_reply(
+            history[-1]["text"], history, settings.get("business_context"), contact_style
+        )
+    except Exception as e:
+        logging.error("generate_reply raised unexpectedly for chat %d: %s", chat_id, e)
+        reply = None
+
+    if not reply:
+        try:
+            bot.send_message(
+                owner_id,
+                f"⚠️ AI недоступен — не удалось отправить отложенный авто-ответ (чат {chat_id}).",
+            )
+        except Exception as e:
+            logging.error("Failed to notify owner of failed debounced reply: %s", e)
+        return
+
+    try:
+        bot.send_message(chat_id, reply, business_connection_id=conn_id)
+        save_message(conn_id, chat_id, "assistant", reply)
+        mark_not_pending(conn_id, chat_id)
+        logging.info("Debounced auto-reply sent to chat %d via connection %s", chat_id, conn_id)
+        bot.send_message(
+            owner_id,
+            f"✅ <b>Авто-ответ отправлен (после паузы):</b>\n\n{html.escape(reply)}",
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logging.error("Failed to send debounced auto-reply to %d: %s", chat_id, e)
 
 
 def register_business_handlers(bot: telebot.TeleBot) -> None:
@@ -117,6 +169,7 @@ def register_business_handlers(bot: telebot.TeleBot) -> None:
             if text:
                 save_message(conn_id, chat_id, "owner", text)
             mark_not_pending(conn_id, chat_id)
+            _cancel_debounce((conn_id, chat_id))
             return
 
         # Incoming customer message
@@ -140,9 +193,22 @@ def register_business_handlers(bot: telebot.TeleBot) -> None:
             and (settings.get("auto_reply") or not within_hours)
         )
 
+        debounce_seconds = settings.get("debounce_seconds", DEFAULT_DEBOUNCE_SECONDS) or 0
+
         auto_replied = False
         ai_failed = False
-        if should_auto_reply:
+        scheduled = False
+
+        if should_auto_reply and debounce_seconds > 0:
+            # Wait for a quiet period before replying, so a burst of quick
+            # messages from this contact gets answered once, not once each.
+            _schedule_debounce(
+                (conn_id, chat_id),
+                debounce_seconds,
+                lambda: _send_debounced_reply(bot, conn_id, chat_id, owner_id),
+            )
+            scheduled = True
+        elif should_auto_reply:
             contact_style = _get_or_refresh_style(conn_id, chat_id)
             history = get_conversation_history(conn_id, chat_id)
             try:
@@ -174,6 +240,7 @@ def register_business_handlers(bot: telebot.TeleBot) -> None:
             classification,
             auto_replied,
             ai_failed=ai_failed,
+            debounce_seconds=debounce_seconds if scheduled else None,
         )
         keyboard = build_notification_keyboard(chat_id, conn_id, auto_replied, bool(templates))
 

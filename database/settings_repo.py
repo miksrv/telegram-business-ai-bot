@@ -1,10 +1,18 @@
 import sqlite3
 from typing import Optional
 
+from config.settings import DEFAULT_DEBOUNCE_SECONDS
 from database.db import get_db
 
 _ALLOWED_SETTINGS = frozenset(
-    {"auto_reply", "hours_start", "hours_end", "tz_offset_minutes", "business_context"}
+    {
+        "auto_reply",
+        "hours_start",
+        "hours_end",
+        "tz_offset_minutes",
+        "business_context",
+        "debounce_seconds",
+    }
 )
 
 _DEFAULTS: dict = {
@@ -13,6 +21,7 @@ _DEFAULTS: dict = {
     "hours_end": None,
     "tz_offset_minutes": 0,
     "business_context": None,
+    "debounce_seconds": DEFAULT_DEBOUNCE_SECONDS,
 }
 
 

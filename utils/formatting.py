@@ -2,6 +2,8 @@ import html
 
 from telebot.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from config.settings import DEFAULT_DEBOUNCE_SECONDS
+
 CLASSIFICATION_EMOJI = {
     "inquiry": "💬",
     "order": "🛒",
@@ -34,6 +36,7 @@ def format_notification(
     classification: str,
     auto_replied: bool,
     ai_failed: bool = False,
+    debounce_seconds: int | None = None,
 ) -> str:
     emoji = CLASSIFICATION_EMOJI.get(classification, "📨")
     label = CLASSIFICATION_LABEL.get(classification, "Сообщение")
@@ -47,6 +50,8 @@ def format_notification(
         status = "⚠️ AI недоступен — ответьте вручную"
     elif auto_replied:
         status = "✅ Авто-ответ отправлен"
+    elif debounce_seconds:
+        status = f"🕒 Авто-ответ через {debounce_seconds} сек., если не будет новых сообщений"
     else:
         status = "⏳ Ожидает ответа"
 
@@ -107,6 +112,9 @@ def format_status(connection, settings: dict, stats: dict) -> str:
 
     context = "✅ Задан" if settings.get("business_context") else "❌ Не задан"
 
+    debounce = settings.get("debounce_seconds", DEFAULT_DEBOUNCE_SECONDS)
+    debounce_str = f"{debounce} сек." if debounce else "выключена (отвечает сразу)"
+
     lines = [
         "🤖 <b>Статус ассистента</b>",
         "─────────────────────",
@@ -114,6 +122,7 @@ def format_status(connection, settings: dict, stats: dict) -> str:
         f"Авто-ответ: {ar_status}",
         f"Рабочие часы: {hours}",
         f"Личный контекст: {context}",
+        f"Пауза перед ответом: {debounce_str}",
         "─────────────────────",
         "📊 <b>Сегодня:</b>",
         f"  • Получено сообщений: {stats.get('received', 0)}",

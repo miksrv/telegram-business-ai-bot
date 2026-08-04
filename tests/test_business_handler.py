@@ -156,6 +156,7 @@ def test_non_text_message_uses_placeholder_and_skips_classification(bot, monkeyp
 def test_autoreply_on_generates_and_sends_reply(bot, monkeypatch):
     upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
     set_setting(OWNER_ID, "auto_reply", True)
+    set_setting(OWNER_ID, "debounce_seconds", 0)
     _always(monkeypatch, "classify_message", lambda text: "inquiry")
     _always(monkeypatch, "generate_reply", lambda *a, **kw: "Yes, we have it!")
 
@@ -173,6 +174,7 @@ def test_autoreply_on_generates_and_sends_reply(bot, monkeypatch):
 
 def test_autoreply_fires_outside_business_hours_even_when_off(bot, monkeypatch):
     upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+    set_setting(OWNER_ID, "debounce_seconds", 0)
     # auto_reply setting stays False, but "outside business hours" should still trigger it
     _always(monkeypatch, "is_within_business_hours", lambda *a, **kw: False)
     _always(monkeypatch, "classify_message", lambda text: "inquiry")
@@ -187,6 +189,7 @@ def test_autoreply_fires_outside_business_hours_even_when_off(bot, monkeypatch):
 def test_autoreply_ai_failure_notifies_owner_and_keeps_pending(bot, monkeypatch):
     upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
     set_setting(OWNER_ID, "auto_reply", True)
+    set_setting(OWNER_ID, "debounce_seconds", 0)
     _always(monkeypatch, "classify_message", lambda text: "inquiry")
     _always(monkeypatch, "generate_reply", lambda *a, **kw: None)
 
@@ -204,6 +207,7 @@ def test_autoreply_ai_failure_notifies_owner_and_keeps_pending(bot, monkeypatch)
 def test_autoreply_exception_is_treated_as_failure(bot, monkeypatch):
     upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
     set_setting(OWNER_ID, "auto_reply", True)
+    set_setting(OWNER_ID, "debounce_seconds", 0)
     _always(monkeypatch, "classify_message", lambda text: "inquiry")
 
     def boom(*a, **kw):
@@ -221,6 +225,7 @@ def test_autoreply_exception_is_treated_as_failure(bot, monkeypatch):
 def test_autoreply_send_failure_is_swallowed_and_reported_as_not_replied(monkeypatch):
     upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
     set_setting(OWNER_ID, "auto_reply", True)
+    set_setting(OWNER_ID, "debounce_seconds", 0)
     _always(monkeypatch, "classify_message", lambda text: "inquiry")
     _always(monkeypatch, "generate_reply", lambda *a, **kw: "Yes, we have it!")
 
@@ -244,6 +249,134 @@ def test_owner_notification_failure_does_not_raise(monkeypatch):
     _message_handler(bot)(FakeMessage(text="Hi!", chat_id=CHAT, user_id=CUSTOMER, business_connection_id=CONN))
 
     assert bot.sent == []  # the failed send was never recorded, and nothing propagated
+
+
+# --------------------------------------------------
+# on_business_message — debounced auto-reply
+# --------------------------------------------------
+
+
+def test_autoreply_schedules_debounced_reply_by_default(bot, monkeypatch):
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+    set_setting(OWNER_ID, "auto_reply", True)  # debounce_seconds left at its default (45)
+    _always(monkeypatch, "classify_message", lambda text: "inquiry")
+
+    scheduled = []
+    _always(monkeypatch, "_schedule_debounce", lambda key, seconds, cb: scheduled.append((key, seconds, cb)))
+
+    handler = _message_handler(bot)
+    handler(FakeMessage(text="Do you have this?", chat_id=CHAT, user_id=CUSTOMER, business_connection_id=CONN))
+
+    assert len(scheduled) == 1
+    key, seconds, _ = scheduled[0]
+    assert key == (CONN, CHAT)
+    assert seconds == 45
+    assert all(c != CHAT for c, _, _ in bot.sent)  # nothing sent to the customer yet
+
+    owner_notification = next(t for c, t, k in bot.sent if c == OWNER_ID)
+    assert "🕒 Авто-ответ через 45 сек" in owner_notification
+
+
+def test_debounced_reply_fires_after_quiet_period(bot, monkeypatch):
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+    set_setting(OWNER_ID, "auto_reply", True)
+    _always(monkeypatch, "classify_message", lambda text: "inquiry")
+    _always(monkeypatch, "generate_reply", lambda *a, **kw: "Yes, we have it!")
+    # Fire the debounced callback immediately, as if the quiet period already elapsed
+    _always(monkeypatch, "_schedule_debounce", lambda key, seconds, cb: cb())
+
+    handler = _message_handler(bot)
+    handler(FakeMessage(text="Do you have this?", chat_id=CHAT, user_id=CUSTOMER, business_connection_id=CONN))
+
+    assert (CHAT, "Yes, we have it!", {"business_connection_id": CONN}) in bot.sent
+    history = get_conversation_history(CONN, CHAT)
+    assert history[-1]["role"] == "assistant"
+
+    assert any("после паузы" in t for c, t, k in bot.sent if c == OWNER_ID)
+
+
+def test_debounce_collapses_burst_into_one_reply(bot, monkeypatch):
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+    set_setting(OWNER_ID, "auto_reply", True)
+    _always(monkeypatch, "classify_message", lambda text: "inquiry")
+
+    reply_calls = []
+
+    def fake_generate_reply(text, history, *a, **kw):
+        reply_calls.append(text)
+        return "Got all three, here's one answer."
+
+    _always(monkeypatch, "generate_reply", fake_generate_reply)
+
+    scheduled = []
+    _always(monkeypatch, "_schedule_debounce", lambda key, seconds, cb: scheduled.append(cb))
+
+    handler = _message_handler(bot)
+    handler(FakeMessage(text="msg one", chat_id=CHAT, user_id=CUSTOMER, business_connection_id=CONN))
+    handler(FakeMessage(text="msg two", chat_id=CHAT, user_id=CUSTOMER, business_connection_id=CONN))
+    handler(FakeMessage(text="msg three", chat_id=CHAT, user_id=CUSTOMER, business_connection_id=CONN))
+
+    # Each message (re)scheduled the timer, but nothing fired yet
+    assert len(scheduled) == 3
+    assert all(c != CHAT for c, _, _ in bot.sent)
+
+    # Only the last scheduled callback simulates the quiet period elapsing
+    scheduled[-1]()
+
+    customer_sends = [t for c, t, _ in bot.sent if c == CHAT]
+    assert customer_sends == ["Got all three, here's one answer."]
+    assert len(reply_calls) == 1  # one LLM call covering all three messages
+
+    history = get_conversation_history(CONN, CHAT)
+    user_texts = [r["text"] for r in history if r["role"] == "user"]
+    assert user_texts == ["msg one", "msg two", "msg three"]
+
+
+def test_owner_reply_cancels_pending_debounce(bot, monkeypatch):
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+    set_setting(OWNER_ID, "auto_reply", True)
+    _always(monkeypatch, "classify_message", lambda text: "inquiry")
+    _always(monkeypatch, "_schedule_debounce", lambda key, seconds, cb: None)
+
+    cancelled = []
+    _always(monkeypatch, "_cancel_debounce", lambda key: cancelled.append(key))
+
+    handler = _message_handler(bot)
+    handler(FakeMessage(text="Do you have this?", chat_id=CHAT, user_id=CUSTOMER, business_connection_id=CONN))
+    handler(FakeMessage(text="On it!", chat_id=CHAT, user_id=OWNER_ID, business_connection_id=CONN))
+
+    assert (CONN, CHAT) in cancelled
+
+
+def test_send_debounced_reply_skips_if_owner_already_replied(bot):
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+    save_message(CONN, CHAT, "user", "hi")
+    save_message(CONN, CHAT, "owner", "already handled it")
+
+    business_handler._send_debounced_reply(bot, CONN, CHAT, OWNER_ID)
+
+    assert bot.sent == []  # no debounced reply sent — owner beat it to it
+
+
+def test_send_debounced_reply_notifies_on_ai_failure(bot, monkeypatch):
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=True)
+    save_message(CONN, CHAT, "user", "hi")
+    _always(monkeypatch, "generate_reply", lambda *a, **kw: None)
+
+    business_handler._send_debounced_reply(bot, CONN, CHAT, OWNER_ID)
+
+    assert all(c != CHAT for c, _, _ in bot.sent)
+    owner_notification = next(t for c, t, k in bot.sent if c == OWNER_ID)
+    assert "⚠️ AI недоступен" in owner_notification
+
+
+def test_send_debounced_reply_noop_when_connection_inactive(bot):
+    upsert_connection(CONN, OWNER_ID, can_reply=True, is_active=False)
+    save_message(CONN, CHAT, "user", "hi")
+
+    business_handler._send_debounced_reply(bot, CONN, CHAT, OWNER_ID)
+
+    assert bot.sent == []
 
 
 # --------------------------------------------------
