@@ -41,7 +41,7 @@ def test_all_tables_created():
 def test_close_db_allows_reconnect():
     conn_before = get_db()
     close_db()
-    assert db_module._conn is None
+    assert db_module._local.conn is None
     conn_after = get_db()
     assert conn_after is not conn_before
     # Schema should still be intact on the same file

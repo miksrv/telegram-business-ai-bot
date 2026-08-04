@@ -1,24 +1,32 @@
 import logging
 import os
 import sqlite3
+import threading
 
 from config.settings import DB_PATH
 
-_conn: sqlite3.Connection | None = None
+_local = threading.local()
+_all_conns: list[sqlite3.Connection] = []
+_all_conns_lock = threading.Lock()
 
 
 def get_db() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
+    # Bot handlers run in multiple threads (see telebot threaded=True). A single
+    # sqlite3.Connection shared across threads — even with check_same_thread=False —
+    # can raise "bad parameter or other API misuse" under concurrent access, so each
+    # thread gets its own connection instead; WAL + a busy timeout let them all read/write
+    # the same file concurrently without "database is locked" errors.
+    conn = getattr(_local, "conn", None)
+    if conn is None:
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-        _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-        _conn.row_factory = sqlite3.Row
-        # Bot handlers run in multiple threads (see telebot threaded=True) and share
-        # this one connection — WAL + a busy timeout avoid "database is locked"
-        # errors on concurrent writes instead of failing immediately.
-        _conn.execute("PRAGMA journal_mode=WAL")
-        _conn.execute("PRAGMA busy_timeout=5000")
-    return _conn
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        _local.conn = conn
+        with _all_conns_lock:
+            _all_conns.append(conn)
+    return conn
 
 
 def init_db() -> None:
@@ -94,7 +102,8 @@ def init_db() -> None:
 
 
 def close_db() -> None:
-    global _conn
-    if _conn:
-        _conn.close()
-        _conn = None
+    with _all_conns_lock:
+        for conn in _all_conns:
+            conn.close()
+        _all_conns.clear()
+    _local.conn = None
