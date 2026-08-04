@@ -68,6 +68,21 @@ def test_format_notification_status_variants():
     assert "⏳ Ожидает ответа" in format_notification(user, "hi", "other", auto_replied=False)
 
 
+def test_format_notification_debounce_scheduled_status():
+    user = FakeUser(first_name="Anna")
+    text = format_notification(user, "hi", "other", auto_replied=False, debounce_seconds=45)
+    assert "🕒 Авто-ответ через 45 сек" in text
+
+
+def test_format_notification_ai_failed_takes_priority_over_debounce():
+    user = FakeUser(first_name="Anna")
+    text = format_notification(
+        user, "hi", "other", auto_replied=False, ai_failed=True, debounce_seconds=45
+    )
+    assert "⚠️ AI недоступен" in text
+    assert "🕒" not in text
+
+
 # --------------------------------------------------
 # build_notification_keyboard
 # --------------------------------------------------
@@ -147,3 +162,20 @@ def test_format_status_context_set():
     settings = {**_DEFAULT_SETTINGS, "business_context": "I run a photo studio"}
     text = format_status(None, settings, {})
     assert "Личный контекст: ✅ Задан" in text
+
+
+def test_format_status_debounce_default_when_missing():
+    text = format_status(None, _DEFAULT_SETTINGS, {})
+    assert "Пауза перед ответом: 45 сек." in text
+
+
+def test_format_status_debounce_custom_value():
+    settings = {**_DEFAULT_SETTINGS, "debounce_seconds": 90}
+    text = format_status(None, settings, {})
+    assert "Пауза перед ответом: 90 сек." in text
+
+
+def test_format_status_debounce_off():
+    settings = {**_DEFAULT_SETTINGS, "debounce_seconds": 0}
+    text = format_status(None, settings, {})
+    assert "Пауза перед ответом: выключена (отвечает сразу)" in text
