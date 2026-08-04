@@ -94,9 +94,17 @@ def init_db() -> None:
             hours_end           TEXT    DEFAULT NULL,
             tz_offset_minutes   INTEGER DEFAULT 0,
             business_context    TEXT    DEFAULT NULL,
+            debounce_seconds    INTEGER DEFAULT 45,
             updated_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
+
+    # Migrate DBs created before debounce_seconds existed — SQLite backfills
+    # existing rows with the column's DEFAULT when added this way.
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(owner_settings)").fetchall()}
+    if "debounce_seconds" not in columns:
+        db.execute("ALTER TABLE owner_settings ADD COLUMN debounce_seconds INTEGER DEFAULT 45")
+
     db.commit()
     logging.info("Database initialized: %s", DB_PATH)
 
